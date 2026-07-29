@@ -95,8 +95,10 @@ import {
   MAX_PHYSICAL_SOCKET_BUFFERED_BYTES,
   outboundFrameByteLength,
   physicalSocketHasCapacity,
+  physicalSocketNearHighWater,
   sendBoundedPhysicalFrame,
   sendBoundedPhysicalFrameAndWait,
+  type OutboundCapacityReport,
 } from "./websocket/physical-socket.js";
 
 const WS_CLOSE_DAEMON_AUTH_FAILED = 4401;
@@ -1064,7 +1066,7 @@ export class VoiceAssistantWebSocketServer {
       const sent = await sendBoundedPhysicalFrameAndWait({
         socket: ws,
         frame,
-        onHighWater: () => this.closeAtOutboundHighWater(ws),
+        onHighWater: (report) => this.closeAtOutboundHighWater(ws, report),
       });
       if (!sent) {
         throw new Error("Physical WebSocket is not open");
@@ -1083,11 +1085,12 @@ export class VoiceAssistantWebSocketServer {
     recordSent: () => void,
   ): void {
     try {
+      this.warnIfApproachingHighWater(ws, frameBytes);
       const sent = sendBoundedPhysicalFrame({
         socket: ws,
         frame,
         frameBytes,
-        onHighWater: () => this.closeAtOutboundHighWater(ws),
+        onHighWater: (report) => this.closeAtOutboundHighWater(ws, report),
       });
       if (sent) recordSent();
     } catch (err) {
@@ -1103,15 +1106,40 @@ export class VoiceAssistantWebSocketServer {
     return false;
   }
 
-  private closeAtOutboundHighWater(ws: WebSocketLike): void {
+  private closeAtOutboundHighWater(ws: WebSocketLike, report?: OutboundCapacityReport): void {
+    // An oversized single frame is not congestion: the socket can be completely
+    // idle (bufferedAmount 0) and still be closed because one message exceeds the
+    // entire budget. Log the frame size and the reason so that case is not
+    // misread as a slow client.
     this.closePhysicalSocket({
       ws,
-      logMessage: "Closing physical WebSocket at outbound high-water mark",
+      logMessage:
+        report?.reason === "oversized_frame"
+          ? "Closing physical WebSocket: single outbound frame exceeds the maximum buffered bytes"
+          : "Closing physical WebSocket at outbound high-water mark",
       logFields: {
+        reason: report?.reason ?? "backpressure",
+        frameBytes: report?.frameBytes,
         bufferedAmount: ws.bufferedAmount,
         maxBufferedBytes: MAX_PHYSICAL_SOCKET_BUFFERED_BYTES,
       },
     });
+  }
+
+  private warnIfApproachingHighWater(ws: WebSocketLike, frameBytes: number): void {
+    if (!physicalSocketNearHighWater(ws, frameBytes)) {
+      return;
+    }
+    const identity = this.socketIdentities.get(ws);
+    this.logger.warn(
+      {
+        ...(identity ? toConnectionLogFields(identity) : {}),
+        frameBytes,
+        bufferedAmount: ws.bufferedAmount,
+        maxBufferedBytes: MAX_PHYSICAL_SOCKET_BUFFERED_BYTES,
+      },
+      "Outbound WebSocket buffer approaching high-water mark",
+    );
   }
 
   private closePhysicalSocket(params: ClosePhysicalSocketParams): void {

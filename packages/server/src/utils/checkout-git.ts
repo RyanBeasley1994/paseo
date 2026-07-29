@@ -1883,6 +1883,66 @@ async function inspectUntrackedFile(
   };
 }
 
+/**
+ * Byte budget for the structured diff array.
+ *
+ * The flat `diff` string has always been capped by TOTAL_DIFF_MAX_BYTES, but the
+ * structured array it is emitted alongside was unbounded. A repo with many dirty
+ * files can produce a structured payload several times the flat cap (a 137-file
+ * working tree measured at ~9.5 MB), and one outbound WebSocket frame above
+ * MAX_PHYSICAL_SOCKET_BUFFERED_BYTES terminates the client socket — which the
+ * client answers by reconnecting and re-subscribing, producing a close/reconnect
+ * loop. Bound the structured payload against the same budget as the flat diff.
+ *
+ * Over-budget files are still reported: they keep their path and stat and are
+ * marked `too_large`, the same shape already used for the per-file cap, so the
+ * UI shows the file and offers to open it instead of silently omitting it.
+ */
+const TOTAL_STRUCTURED_DIFF_MAX_BYTES = TOTAL_DIFF_MAX_BYTES;
+
+/**
+ * Appends structured diff files while holding the array under a total byte
+ * budget. Entries are never dropped, only downgraded to `too_large`, so file
+ * ordering and completeness are preserved.
+ */
+class StructuredDiffBudget {
+  private spentBytes = 0;
+  private downgradedCount = 0;
+
+  constructor(private readonly limitBytes: number = TOTAL_STRUCTURED_DIFF_MAX_BYTES) {}
+
+  get downgraded(): number {
+    return this.downgradedCount;
+  }
+
+  push(structured: ParsedDiffFile[], file: ParsedDiffFile): void {
+    if (file.hunks.length === 0) {
+      // Placeholders carry no content; account for them but never downgrade.
+      this.spentBytes += structuredFileByteLength(file);
+      structured.push(file);
+      return;
+    }
+
+    const bytes = structuredFileByteLength(file);
+    if (this.spentBytes + bytes > this.limitBytes) {
+      this.downgradedCount += 1;
+      structured.push({ ...file, hunks: [], status: "too_large" });
+      return;
+    }
+
+    this.spentBytes += bytes;
+    structured.push(file);
+  }
+}
+
+function structuredFileByteLength(file: ParsedDiffFile): number {
+  try {
+    return Buffer.byteLength(JSON.stringify(file));
+  } catch {
+    return 0;
+  }
+}
+
 function buildPlaceholderParsedDiffFile(
   change: CheckoutFileChange,
   options: { status: "too_large" | "binary"; stat?: FileStat },
@@ -2550,6 +2610,7 @@ interface AppendStructuredTrackedDiffsInput {
   refsForDiff: CheckoutDiffRefs;
   ignoreWhitespace: boolean;
   structured: ParsedDiffFile[];
+  structuredBudget: StructuredDiffBudget;
   appendDiff: (text: string) => void;
   appendTrackedPlaceholderComment: (
     change: CheckoutFileChange,
@@ -2570,6 +2631,7 @@ async function appendStructuredTrackedDiffs(
     refsForDiff,
     ignoreWhitespace,
     structured,
+    structuredBudget,
     appendTrackedPlaceholderComment,
   } = input;
 
@@ -2597,7 +2659,8 @@ async function appendStructuredTrackedDiffs(
   for (const change of trackedChanges) {
     const placeholder = trackedPlaceholderByPath.get(change.path);
     if (placeholder) {
-      structured.push(
+      structuredBudget.push(
+        structured,
         buildPlaceholderParsedDiffFile(change, {
           status: placeholder.status,
           stat: placeholder.stat,
@@ -2610,7 +2673,7 @@ async function appendStructuredTrackedDiffs(
     const stat = trackedNumstatByPath.get(change.path) ?? null;
     const parsedFile = parsedTrackedByPath.get(change.path);
     if (parsedFile) {
-      structured.push({
+      structuredBudget.push(structured, {
         ...parsedFile,
         path: change.path,
         isNew: change.isNew,
@@ -2631,7 +2694,7 @@ async function appendStructuredTrackedDiffs(
       continue;
     }
 
-    structured.push({
+    structuredBudget.push(structured, {
       path: change.path,
       isNew: change.isNew,
       isDeleted: change.isDeleted,
@@ -2649,11 +2712,20 @@ interface ProcessUntrackedChangeInput {
   ignoreWhitespace: boolean;
   includeStructured: boolean;
   structured: ParsedDiffFile[];
+  structuredBudget: StructuredDiffBudget;
   appendDiff: (text: string) => void;
 }
 
 async function processUntrackedChange(input: ProcessUntrackedChangeInput): Promise<void> {
-  const { cwd, change, ignoreWhitespace, includeStructured, structured, appendDiff } = input;
+  const {
+    cwd,
+    change,
+    ignoreWhitespace,
+    includeStructured,
+    structured,
+    structuredBudget,
+    appendDiff,
+  } = input;
   const { text, truncated, stat } = await getUntrackedDiffText(cwd, change, ignoreWhitespace);
 
   if (!includeStructured) {
@@ -2668,13 +2740,19 @@ async function processUntrackedChange(input: ProcessUntrackedChangeInput): Promi
   }
 
   if (stat?.isBinary) {
-    structured.push(buildPlaceholderParsedDiffFile(change, { status: "binary", stat }));
+    structuredBudget.push(
+      structured,
+      buildPlaceholderParsedDiffFile(change, { status: "binary", stat }),
+    );
     appendDiff(`# ${change.path}: binary diff omitted\n`);
     return;
   }
 
   if (truncated) {
-    structured.push(buildPlaceholderParsedDiffFile(change, { status: "too_large", stat }));
+    structuredBudget.push(
+      structured,
+      buildPlaceholderParsedDiffFile(change, { status: "too_large", stat }),
+    );
     appendDiff(`# ${change.path}: diff too large omitted\n`);
     return;
   }
@@ -2692,7 +2770,7 @@ async function processUntrackedChange(input: ProcessUntrackedChangeInput): Promi
       hunks: [],
     } satisfies ParsedDiffFile);
 
-  structured.push({
+  structuredBudget.push(structured, {
     ...parsedFile,
     path: change.path,
     isNew: change.isNew,
@@ -2841,6 +2919,7 @@ export async function getCheckoutDiff(
   });
 
   const structured: ParsedDiffFile[] = [];
+  const structuredBudget = new StructuredDiffBudget();
   let diffText = "";
   let diffBytes = 0;
   const appendDiff = (text: string) => {
@@ -2891,6 +2970,7 @@ export async function getCheckoutDiff(
       refsForDiff: effectiveRefsForDiff,
       ignoreWhitespace,
       structured,
+      structuredBudget,
       appendDiff,
       appendTrackedPlaceholderComment,
     });
@@ -2905,7 +2985,18 @@ export async function getCheckoutDiff(
 
   for (const change of untrackedChanges) {
     if (diffBytes >= TOTAL_DIFF_MAX_BYTES) {
-      break;
+      // The flat diff budget is spent. Previously the remaining untracked files
+      // were dropped from the response entirely, so the diff pane showed fewer
+      // changed files than the working tree actually had. Keep reporting them as
+      // `too_large` — the same shape used for per-file overflow — without paying
+      // to read their contents.
+      if (compare.includeStructured) {
+        structuredBudget.push(
+          structured,
+          buildPlaceholderParsedDiffFile(change, { status: "too_large" }),
+        );
+      }
+      continue;
     }
     await processUntrackedChange({
       cwd,
@@ -2913,6 +3004,7 @@ export async function getCheckoutDiff(
       ignoreWhitespace,
       includeStructured: compare.includeStructured === true,
       structured,
+      structuredBudget,
       appendDiff,
     });
   }

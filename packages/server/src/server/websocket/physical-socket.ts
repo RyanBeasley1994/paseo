@@ -3,6 +3,9 @@
 export const MAX_PHYSICAL_SOCKET_BUFFERED_BYTES = 8 * 1024 * 1024;
 // Current clients ping every 10 seconds. Four delayed cycles fit inside the
 // lease without making an abandoned application socket linger for minutes.
+// Warn before the hard bound so a socket trending toward the cap is visible in
+// logs while it is still usable, instead of only at the moment it is closed.
+export const PHYSICAL_SOCKET_BUFFER_WARN_RATIO = 0.75;
 export const APPLICATION_SOCKET_LEASE_MS = 45_000;
 export const APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS = 10_000;
 
@@ -47,6 +50,23 @@ export function outboundFrameByteLength(data: string | Uint8Array | ArrayBuffer)
   return data.byteLength;
 }
 
+/**
+ * Why a frame could not be written.
+ *
+ * `oversized_frame` means one frame exceeds the whole budget on its own, so the
+ * socket is not congested at all — retrying or draining will never help, and the
+ * producer of that frame is the thing that has to be bounded. `backpressure`
+ * means the peer is not draining fast enough.
+ */
+export type OutboundCapacityRejection = "oversized_frame" | "backpressure";
+
+export interface OutboundCapacityReport {
+  reason: OutboundCapacityRejection;
+  frameBytes: number;
+  bufferedAmount: number;
+  maxBufferedBytes: number;
+}
+
 interface BoundedPhysicalSocket {
   readyState: number;
   bufferedAmount?: number;
@@ -60,12 +80,12 @@ export async function sendBoundedPhysicalFrameAndWait(params: {
   socket: BoundedPhysicalSocket;
   frame: string | Uint8Array | ArrayBuffer;
   frameBytes?: number;
-  onHighWater: () => void;
+  onHighWater: (report: OutboundCapacityReport) => void;
 }): Promise<boolean> {
   const { socket, frame, frameBytes = outboundFrameByteLength(frame), onHighWater } = params;
   if (socket.readyState !== 1) return false;
   if (!physicalSocketHasCapacity(socket, frameBytes)) {
-    onHighWater();
+    onHighWater(describeOutboundCapacity(socket, frameBytes));
     return false;
   }
 
@@ -93,16 +113,47 @@ export function physicalSocketHasCapacity(
   return socket.bufferedAmount + frameBytes <= MAX_PHYSICAL_SOCKET_BUFFERED_BYTES;
 }
 
+/**
+ * Classifies a rejected write so the caller can log why the socket is being
+ * closed. A single frame larger than the whole budget is not congestion.
+ */
+export function describeOutboundCapacity(
+  socket: Pick<BoundedPhysicalSocket, "bufferedAmount">,
+  frameBytes: number,
+): OutboundCapacityReport {
+  const bufferedAmount = typeof socket.bufferedAmount === "number" ? socket.bufferedAmount : 0;
+  return {
+    reason: frameBytes > MAX_PHYSICAL_SOCKET_BUFFERED_BYTES ? "oversized_frame" : "backpressure",
+    frameBytes,
+    bufferedAmount,
+    maxBufferedBytes: MAX_PHYSICAL_SOCKET_BUFFERED_BYTES,
+  };
+}
+
+/**
+ * True when the socket is buffering past the warning ratio but still has room.
+ * Used to surface approaching backpressure before the hard cutoff.
+ */
+export function physicalSocketNearHighWater(
+  socket: Pick<BoundedPhysicalSocket, "bufferedAmount">,
+  frameBytes: number,
+): boolean {
+  if (typeof socket.bufferedAmount !== "number") return false;
+  const projected = socket.bufferedAmount + frameBytes;
+  if (projected > MAX_PHYSICAL_SOCKET_BUFFERED_BYTES) return false;
+  return projected >= MAX_PHYSICAL_SOCKET_BUFFERED_BYTES * PHYSICAL_SOCKET_BUFFER_WARN_RATIO;
+}
+
 export function sendBoundedPhysicalFrame(params: {
   socket: BoundedPhysicalSocket;
   frame: string | Uint8Array | ArrayBuffer;
   frameBytes?: number;
-  onHighWater: () => void;
+  onHighWater: (report: OutboundCapacityReport) => void;
 }): boolean {
   const { socket, frame, frameBytes = outboundFrameByteLength(frame), onHighWater } = params;
   if (socket.readyState !== 1) return false;
   if (!physicalSocketHasCapacity(socket, frameBytes)) {
-    onHighWater();
+    onHighWater(describeOutboundCapacity(socket, frameBytes));
     return false;
   }
   const result = socket.send(frame);
