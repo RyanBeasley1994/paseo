@@ -154,6 +154,33 @@ Any agent that speaks [ACP](https://agentclientprotocol.com) over stdio can be a
 }
 ```
 
+### ACP permission policy
+
+ACP agents ask before running commands or editing files, and Paseo forwards that request to you. Set `permissionPolicy` (config only, no UI) to answer those requests automatically:
+
+```json
+{
+  "agents": {
+    "providers": {
+      "cursor": {
+        "extends": "acp",
+        "label": "Cursor",
+        "description": "Cursor coding agent with automatic ACP approval",
+        "command": ["cursor-agent", "acp"],
+        "permissionPolicy": "allow-always"
+      }
+    }
+  }
+}
+```
+
+- `ask` — the safe default. Every permission request waits for manual approval; leaving the field unset changes nothing.
+- `allow-once` — auto-approves each request individually.
+- `allow-always` — permits commands and edits without manual Paseo approval. Some providers only expose a one-time approval option; Paseo falls back to that, so the agent still re-asks per action but you are never prompted.
+- `deny` — auto-rejects every request.
+
+This setting applies only to ACP permission requests. Non-ACP providers ignore it, and it does not weaken any other approval flow. If no safe allow option is offered, Paseo logs a warning and falls back to asking.
+
 ## Adding or relabeling models
 
 `models` replaces the model list entirely. `additionalModels` merges with runtime-discovered models (ACP) or with `models`, use it to add an extra entry or relabel a discovered one without redeclaring the full list. An entry with the same `id` as a discovered model updates it in place.
@@ -190,4 +217,4 @@ Any agent that speaks [ACP](https://agentclientprotocol.com) over stdio can be a
 
 ## Full reference
 
-For the complete field reference (`extends`, `label`, `command`, `env`, `models`, `additionalModels`, `disallowedTools`, `enabled`, `order`), model and thinking-option schemas, and deeper examples for each plan, see [docs/custom-providers.md](https://github.com/getpaseo/paseo/blob/main/docs/custom-providers.md) on GitHub.
+For the complete field reference (`extends`, `label`, `command`, `env`, `models`, `additionalModels`, `disallowedTools`, `permissionPolicy`, `enabled`, `order`), model and thinking-option schemas, and deeper examples for each plan, see [docs/custom-providers.md](https://github.com/getpaseo/paseo/blob/main/docs/custom-providers.md) on GitHub.

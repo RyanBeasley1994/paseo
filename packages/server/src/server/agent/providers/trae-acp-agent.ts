@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
+import type { ACPPermissionPolicy } from "./acp-permission-policy.js";
 
 interface TraeACPAgentClientOptions {
   logger: Logger;
@@ -9,6 +10,7 @@ interface TraeACPAgentClientOptions {
   providerId?: string;
   label?: string;
   providerParams?: unknown;
+  permissionPolicy?: ACPPermissionPolicy;
 }
 
 const TRAE_INITIAL_COMMANDS_WAIT_TIMEOUT_MS = 10_000;
@@ -22,6 +24,7 @@ export class TraeACPAgentClient extends GenericACPAgentClient {
       providerId: options.providerId,
       label: options.label,
       providerParams: options.providerParams,
+      permissionPolicy: options.permissionPolicy,
       // traecli publishes slash commands and skills asynchronously via available_commands_update.
       waitForInitialCommands: true,
       initialCommandsWaitTimeoutMs: TRAE_INITIAL_COMMANDS_WAIT_TIMEOUT_MS,

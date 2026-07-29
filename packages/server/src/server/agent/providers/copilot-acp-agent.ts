@@ -15,6 +15,7 @@ import {
   type ACPProviderModeWriterContext,
   type SessionStateResponse,
 } from "./acp-agent.js";
+import type { ACPPermissionPolicy } from "./acp-permission-policy.js";
 import {
   formatProviderDiagnostic,
   formatProviderDiagnosticError,
@@ -76,6 +77,7 @@ export const COPILOT_MODES: AgentMode[] = [
 interface CopilotACPAgentClientOptions {
   logger: Logger;
   runtimeSettings?: ProviderRuntimeSettings;
+  permissionPolicy?: ACPPermissionPolicy;
 }
 
 export class CopilotACPAgentClient extends ACPAgentClient {
@@ -93,6 +95,7 @@ export class CopilotACPAgentClient extends ACPAgentClient {
       providerModeWriter: writeCopilotProviderMode,
       beforeModeWriter: beforeCopilotModeWriter,
       capabilities: COPILOT_CAPABILITIES,
+      permissionPolicy: options.permissionPolicy,
     });
   }
 

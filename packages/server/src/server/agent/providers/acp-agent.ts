@@ -7,6 +7,12 @@ import { Readable, Writable } from "node:stream";
 
 import { terminateWithTreeKill } from "../../../utils/tree-kill.js";
 import type { ProcessTerminator } from "../../../utils/tree-kill.js";
+import {
+  DEFAULT_ACP_PERMISSION_POLICY,
+  resolveACPPermissionPolicyDecision,
+  sanitizeACPPermissionOptions,
+  type ACPPermissionPolicy,
+} from "./acp-permission-policy.js";
 import type {
   ReadableStream as NodeReadableStream,
   WritableStream as NodeWritableStream,
@@ -390,6 +396,7 @@ interface ACPAgentClientOptions {
     thinkingOptionId: string,
   ) => Promise<void>;
   capabilities?: AgentCapabilityFlags;
+  permissionPolicy?: ACPPermissionPolicy;
   extensionCommandsParser?: ACPExtensionCommandsParser;
   waitForInitialCommands?: boolean;
   initialCommandsWaitTimeoutMs?: number;
@@ -420,6 +427,7 @@ interface ACPAgentSessionOptions {
     thinkingOptionId: string,
   ) => Promise<void>;
   capabilities: AgentCapabilityFlags;
+  permissionPolicy?: ACPPermissionPolicy;
   extensionCommandsParser?: ACPExtensionCommandsParser;
   handle?: AgentPersistenceHandle;
   agentId?: string;
@@ -728,6 +736,7 @@ export class ACPAgentClient implements AgentClient {
   private readonly waitForInitialCommands: boolean;
   private readonly initialCommandsWaitTimeoutMs: number;
   private readonly extensionCommandsParser?: ACPExtensionCommandsParser;
+  private readonly permissionPolicy: ACPPermissionPolicy;
   protected readonly terminateProcess: ProcessTerminator;
 
   constructor(options: ACPAgentClientOptions) {
@@ -755,6 +764,7 @@ export class ACPAgentClient implements AgentClient {
     this.waitForInitialCommands = options.waitForInitialCommands ?? false;
     this.initialCommandsWaitTimeoutMs = options.initialCommandsWaitTimeoutMs ?? 1500;
     this.extensionCommandsParser = options.extensionCommandsParser;
+    this.permissionPolicy = options.permissionPolicy ?? DEFAULT_ACP_PERMISSION_POLICY;
   }
 
   async createSession(
@@ -782,6 +792,7 @@ export class ACPAgentClient implements AgentClient {
         beforeModeWriter: this.beforeModeWriter,
         thinkingOptionWriter: this.thinkingOptionWriter,
         capabilities: this.capabilities,
+        permissionPolicy: this.permissionPolicy,
         agentId: launchContext?.agentId,
         launchEnv: launchContext?.env,
         extensionCommandsParser: this.extensionCommandsParser,
@@ -832,6 +843,7 @@ export class ACPAgentClient implements AgentClient {
       beforeModeWriter: this.beforeModeWriter,
       thinkingOptionWriter: this.thinkingOptionWriter,
       capabilities: this.capabilities,
+      permissionPolicy: this.permissionPolicy,
       handle,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
@@ -1323,6 +1335,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private waitForInitialCommands: boolean;
   private initialCommandsWaitTimeoutMs: number;
   private readonly extensionCommandsParser?: ACPExtensionCommandsParser;
+  private readonly permissionPolicy: ACPPermissionPolicy;
   private currentTurnUsage: AgentUsage | undefined;
   private activeForegroundTurnId: string | null = null;
   private fallbackAssistantMessageId: string | null = null;
@@ -1363,6 +1376,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.waitForInitialCommands = options.waitForInitialCommands ?? false;
     this.initialCommandsWaitTimeoutMs = options.initialCommandsWaitTimeoutMs ?? 1500;
     this.extensionCommandsParser = options.extensionCommandsParser;
+    this.permissionPolicy = options.permissionPolicy ?? DEFAULT_ACP_PERMISSION_POLICY;
   }
 
   get id(): string | null {
@@ -2084,6 +2098,13 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
     // Match Zed acp.rs:3189-3220: generic ACP permission requests stay pure pass-through.
+    // A configured `permissionPolicy` (provider config only) can answer the request
+    // without surfacing it; `ask` — the default — keeps the pass-through flow.
+    const policyResponse = this.resolvePermissionPolicyResponse(params);
+    if (policyResponse) {
+      return policyResponse;
+    }
+
     const requestId = randomUUID();
     let toolSnapshot =
       this.toolCalls.get(params.toolCall.toolCallId) ??
@@ -2110,6 +2131,51 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       turnId: this.activeForegroundTurnId ?? undefined,
     });
     return promise;
+  }
+
+  /**
+   * Answers the ACP permission request from the configured policy, or returns
+   * null to fall back to the pending-permission (`ask`) flow. Falling back is
+   * also what happens when an auto-approve policy finds no safe allow option.
+   */
+  private resolvePermissionPolicyResponse(
+    params: RequestPermissionRequest,
+  ): RequestPermissionResponse | null {
+    if (this.permissionPolicy === "ask") {
+      return null;
+    }
+
+    const decision = resolveACPPermissionPolicyDecision(this.permissionPolicy, params.options);
+    if (decision.outcome === "ask") {
+      this.logger.warn(
+        {
+          provider: this.provider,
+          agentId: this.agentId,
+          permissionPolicy: this.permissionPolicy,
+          options: sanitizeACPPermissionOptions(params.options),
+        },
+        "ACP permissionPolicy found no safe allow option; falling back to manual approval",
+      );
+      return null;
+    }
+
+    if (decision.outcome === "cancelled") {
+      this.logger.debug(
+        { provider: this.provider, permissionPolicy: this.permissionPolicy },
+        "ACP permissionPolicy cancelled the permission request",
+      );
+      return { outcome: { outcome: "cancelled" } };
+    }
+
+    this.logger.debug(
+      {
+        provider: this.provider,
+        permissionPolicy: this.permissionPolicy,
+        optionId: decision.option.optionId,
+      },
+      "ACP permissionPolicy auto-selected a permission option",
+    );
+    return { outcome: { outcome: "selected", optionId: decision.option.optionId } };
   }
 
   async sessionUpdate(params: SessionNotification): Promise<void> {

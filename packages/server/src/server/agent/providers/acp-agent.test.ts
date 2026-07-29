@@ -29,6 +29,7 @@ import {
   resolveACPModelSelection,
   summarizeACPRequestError,
 } from "./acp-agent.js";
+import type { ACPPermissionPolicy } from "./acp-permission-policy.js";
 import type { ProcessTerminator, TreeKillTarget } from "../../../utils/tree-kill.js";
 import {
   COPILOT_AGENT_FEATURE_OPTION,
@@ -3301,5 +3302,148 @@ describe("ACP session/load invariant — cwd and mcpServers always passed", () =
       cwd: "/tmp/paseo-acp-test",
       mcpServers: [],
     });
+  });
+});
+
+describe("configured ACP permissionPolicy", () => {
+  // Cursor-style metadata: standard ACP kinds with human-readable names.
+  const CURSOR_STYLE_OPTIONS: PermissionOption[] = [
+    { optionId: "proceed_once", name: "Yes", kind: "allow_once" },
+    { optionId: "proceed_always", name: "Yes, and don't ask again", kind: "allow_always" },
+    { optionId: "cancel", name: "No, tell Cursor what to do differently", kind: "reject_once" },
+  ];
+
+  function createPolicySession(
+    permissionPolicy: ACPPermissionPolicy | undefined,
+    logger: ReturnType<typeof createTestLogger> = createTestLogger(),
+  ): ACPAgentSession {
+    const session = new ACPAgentSession(
+      { provider: "acp", cwd: "/tmp/paseo-acp-test" },
+      {
+        provider: "acp",
+        logger,
+        defaultCommand: ["custom-agent", "acp"],
+        defaultModes: [],
+        capabilities: {
+          supportsStreaming: true,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: true,
+          supportsMcpServers: true,
+          supportsReasoningStream: true,
+          supportsToolInvocations: true,
+        },
+        permissionPolicy,
+      },
+    );
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    return session;
+  }
+
+  async function requestWithPolicy(
+    permissionPolicy: ACPPermissionPolicy | undefined,
+    options: PermissionOption[],
+    logger?: ReturnType<typeof createTestLogger>,
+  ): Promise<{ events: AgentStreamEvent[]; session: ACPAgentSession; result: unknown }> {
+    const session = createPolicySession(permissionPolicy, logger);
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    const permission = session.requestPermission({
+      sessionId: "session-1",
+      toolCall: {
+        toolCallId: "tool-1",
+        title: "Run command",
+        kind: "execute",
+        status: "pending",
+      },
+      options,
+    } satisfies RequestPermissionRequest);
+
+    await Promise.resolve();
+    const settled = await Promise.race([permission, Promise.resolve("pending" as const)]);
+    return { events, session, result: settled };
+  }
+
+  test("defaults to ask when no policy is configured", async () => {
+    const { events, result } = await requestWithPolicy(undefined, CURSOR_STYLE_OPTIONS);
+
+    expect(result).toBe("pending");
+    expect(events.map((event) => event.type)).toContain("permission_requested");
+  });
+
+  test("explicit ask keeps the pending-permission flow", async () => {
+    const { events, result } = await requestWithPolicy("ask", CURSOR_STYLE_OPTIONS);
+
+    expect(result).toBe("pending");
+    expect(events.map((event) => event.type)).toContain("permission_requested");
+  });
+
+  test("allow-once auto-selects the one-time option without a Paseo request", async () => {
+    const { events, session, result } = await requestWithPolicy("allow-once", CURSOR_STYLE_OPTIONS);
+
+    expect(result).toEqual({ outcome: { outcome: "selected", optionId: "proceed_once" } });
+    expect(events.map((event) => event.type)).not.toContain("permission_requested");
+    expect(session.getPendingPermissions()).toEqual([]);
+  });
+
+  test("allow-always prefers the persistent option", async () => {
+    const { result } = await requestWithPolicy("allow-always", CURSOR_STYLE_OPTIONS);
+
+    expect(result).toEqual({ outcome: { outcome: "selected", optionId: "proceed_always" } });
+  });
+
+  test("allow-always falls back to a one-time option for generic ACP metadata", async () => {
+    const { events, result } = await requestWithPolicy("allow-always", [
+      { optionId: "opt-allow", name: "Allow", kind: "allow_once" },
+      { optionId: "opt-reject", name: "Reject", kind: "reject_once" },
+    ]);
+
+    expect(result).toEqual({ outcome: { outcome: "selected", optionId: "opt-allow" } });
+    expect(events.map((event) => event.type)).not.toContain("permission_requested");
+  });
+
+  test("deny rejects without creating a Paseo permission request", async () => {
+    const { events, session, result } = await requestWithPolicy("deny", CURSOR_STYLE_OPTIONS);
+
+    expect(result).toEqual({ outcome: { outcome: "selected", optionId: "cancel" } });
+    expect(events.map((event) => event.type)).not.toContain("permission_requested");
+    expect(session.getPendingPermissions()).toEqual([]);
+  });
+
+  test("deny cancels when the agent offers no rejection option", async () => {
+    const { result } = await requestWithPolicy("deny", [
+      { optionId: "opt-allow", name: "Allow", kind: "allow_once" },
+    ]);
+
+    expect(result).toEqual({ outcome: { outcome: "cancelled" } });
+  });
+
+  test("falls back to ask and warns when no safe allow option exists", async () => {
+    const logger = createTestLogger();
+    const childLogger = { trace: vi.fn(), debug: vi.fn(), warn: vi.fn() };
+    vi.spyOn(logger, "child").mockReturnValue(asInternals<typeof logger>(childLogger));
+
+    const { events, result } = await requestWithPolicy(
+      "allow-always",
+      [
+        { optionId: "cancel", name: "Cancel", kind: "reject_once" },
+        { optionId: "reject_always", name: "Deny and remember", kind: "reject_always" },
+      ],
+      logger,
+    );
+
+    expect(result).toBe("pending");
+    expect(events.map((event) => event.type)).toContain("permission_requested");
+    expect(childLogger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "acp",
+        permissionPolicy: "allow-always",
+        options: [
+          { optionId: "cancel", kind: "reject_once", name: "cancel" },
+          { optionId: "reject_always", kind: "reject_always", name: "deny and remember" },
+        ],
+      }),
+      expect.stringContaining("falling back to manual approval"),
+    );
   });
 });

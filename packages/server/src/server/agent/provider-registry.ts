@@ -26,6 +26,7 @@ import type { ManagedProcessRegistry } from "../managed-processes/managed-proces
 import type {
   AgentProviderRuntimeSettingsMap,
   ProviderOverride,
+  ProviderPermissionPolicy,
   ProviderProfileModel,
   ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
@@ -90,6 +91,7 @@ interface ProviderClientFactoryOptions extends Pick<
   "workspaceGitService" | "managedProcesses" | "ompRuntime"
 > {
   providerParams?: unknown;
+  permissionPolicy?: ProviderPermissionPolicy;
   customProvider?: {
     id: string;
     label: string;
@@ -112,6 +114,7 @@ interface ResolvedProvider {
   enabled: boolean;
   derivedFromProviderId: string | null;
   providerParams?: unknown;
+  permissionPolicy?: ProviderPermissionPolicy;
   createBaseClient: (logger: Logger) => AgentClient;
 }
 
@@ -126,16 +129,18 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
       workspaceGitService: options?.workspaceGitService,
       customProvider: options?.customProvider,
     }),
-  copilot: (logger, runtimeSettings) =>
+  copilot: (logger, runtimeSettings, options) =>
     new CopilotACPAgentClient({
       logger,
       runtimeSettings,
+      permissionPolicy: options?.permissionPolicy,
     }),
-  cursor: (logger, runtimeSettings) =>
+  cursor: (logger, runtimeSettings, options) =>
     new CursorACPAgentClient({
       logger,
       command: getCursorACPCommand(runtimeSettings),
       env: runtimeSettings?.env,
+      permissionPolicy: options?.permissionPolicy,
     }),
   opencode: (logger, runtimeSettings, options) =>
     new OpenCodeAgentClient(logger, runtimeSettings, {
@@ -612,12 +617,14 @@ function buildResolvedBuiltinProviders(
       enabled: override?.enabled ?? definition.enabledByDefault ?? true,
       derivedFromProviderId: null,
       providerParams: override?.params,
+      permissionPolicy: override?.permissionPolicy,
       createBaseClient: (logger) =>
         factory(logger, mergedRuntimeSettings, {
           workspaceGitService: options.workspaceGitService,
           managedProcesses: options.managedProcesses,
           ompRuntime: options.ompRuntime,
           providerParams: override?.params,
+          permissionPolicy: override?.permissionPolicy,
         }),
     });
   }
@@ -665,6 +672,7 @@ function addDerivedProviders(
         enabled: override.enabled !== false,
         derivedFromProviderId: null,
         providerParams: override.params,
+        permissionPolicy: override.permissionPolicy,
         createBaseClient: (logger) => {
           const acpOptions = {
             logger,
@@ -673,6 +681,7 @@ function addDerivedProviders(
             providerId,
             label: override.label ?? providerId,
             providerParams: override.params,
+            permissionPolicy: override.permissionPolicy,
           };
           if (providerId === "cursor") {
             return new CursorACPAgentClient(acpOptions);
@@ -704,6 +713,7 @@ function addDerivedProviders(
     const baseDefinition = baseProvider.definition;
     const baseFactory = getProviderClientFactory(baseProviderId);
     const providerParams = override.params ?? baseProvider.providerParams;
+    const permissionPolicy = override.permissionPolicy ?? baseProvider.permissionPolicy;
 
     resolvedProviders.set(providerId, {
       definition: createDerivedDefinition(providerId, baseDefinition, override),
@@ -714,10 +724,12 @@ function addDerivedProviders(
       enabled: override.enabled !== false,
       derivedFromProviderId: baseProviderId,
       providerParams,
+      permissionPolicy,
       createBaseClient: (logger) =>
         baseFactory(logger, mergedRuntimeSettings, {
           managedProcesses: options.managedProcesses,
           providerParams,
+          permissionPolicy,
           customProvider: {
             id: providerId,
             label: override.label ?? providerId,

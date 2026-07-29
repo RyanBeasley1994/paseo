@@ -173,6 +173,59 @@ describe("PersistedConfigSchema daemon append system prompt", () => {
   });
 });
 
+describe("PersistedConfigSchema ACP permission policy", () => {
+  test("parses permissionPolicy on an ACP provider", () => {
+    const parsed = PersistedConfigSchema.parse({
+      agents: {
+        providers: {
+          cursor: {
+            extends: "acp",
+            label: "Cursor",
+            description: "Cursor coding agent with automatic ACP approval",
+            command: ["cursor-agent", "acp"],
+            permissionPolicy: "allow-always",
+          },
+        },
+      },
+    });
+
+    expect(parsed.agents?.providers?.cursor?.permissionPolicy).toBe("allow-always");
+  });
+
+  test("omits permissionPolicy when unset", () => {
+    const parsed = PersistedConfigSchema.parse({
+      agents: {
+        providers: {
+          cursor: {
+            extends: "acp",
+            label: "Cursor",
+            command: ["cursor-agent", "acp"],
+          },
+        },
+      },
+    });
+
+    expect(parsed.agents?.providers?.cursor?.permissionPolicy).toBeUndefined();
+  });
+
+  test("rejects an unknown permissionPolicy value", () => {
+    expect(() =>
+      PersistedConfigSchema.parse({
+        agents: {
+          providers: {
+            cursor: {
+              extends: "acp",
+              label: "Cursor",
+              command: ["cursor-agent", "acp"],
+              permissionPolicy: "yolo",
+            },
+          },
+        },
+      }),
+    ).toThrow();
+  });
+});
+
 describe("PersistedConfigSchema agent provider runtime settings", () => {
   test("legacy append entries are skipped during migration", () => {
     const parsed = PersistedConfigSchema.parse({

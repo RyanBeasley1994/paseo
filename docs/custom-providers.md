@@ -516,6 +516,46 @@ Only enable capabilities Paseo should execute. When the agent and Paseo run in
 different environments, configure equivalent absolute workspace paths before
 delegating filesystem or terminal operations to Paseo.
 
+### ACP permission policy
+
+ACP agents ask before running commands or editing files. By default Paseo forwards
+that request to you and waits for manual approval. `permissionPolicy` answers those
+requests from configuration instead — there is no UI for it, config only.
+
+| Value           | Behaviour                                                                                      |
+| --------------- | ---------------------------------------------------------------------------------------------- |
+| `ask` (default) | Create a Paseo permission request and wait for manual approval. Existing behaviour, unchanged. |
+| `allow-once`    | Auto-select the agent's one-time approval option.                                              |
+| `allow-always`  | Auto-select a persistent/session-wide approval option, falling back to a one-time option.      |
+| `deny`          | Auto-reject without ever surfacing a request.                                                  |
+
+Example — Cursor running without manual approval prompts:
+
+```json
+{
+  "agents": {
+    "providers": {
+      "cursor": {
+        "extends": "acp",
+        "label": "Cursor",
+        "description": "Cursor coding agent with automatic ACP approval",
+        "command": ["cursor-agent", "acp"],
+        "permissionPolicy": "allow-always"
+      }
+    }
+  }
+}
+```
+
+Notes:
+
+- **`ask` is the safe default.** Leaving `permissionPolicy` unset keeps every permission request manual. Nothing changes unless you configure it.
+- **`allow-always` permits commands and edits without manual Paseo approval.** The agent runs shell commands and writes files with no prompt, so only set it for agents and workspaces you trust.
+- **The provider may only expose a one-time approval option.** Paseo then falls back to that option, meaning it approves each request individually rather than once for the session. The effect is the same from your side — no prompts — but the agent re-asks per action.
+- **This setting applies only to ACP permission requests.** It is not a global permission switch: non-ACP providers (claude, codex, opencode, pi, omp) ignore it, and it does not affect any other approval flow in Paseo.
+- Paseo does not assume fixed option IDs. It inspects each option's `kind`, `optionId`, `name`, `label`, `title`, and `description` and never selects an option that denies, rejects, cancels, aborts, or disallows.
+- If an auto-approve policy finds no safe allow option, Paseo logs a warning with the provider and the available option metadata and falls back to the normal `ask` flow.
+
 ### Generic ACP diagnostics
 
 Paseo diagnostics for `extends: "acp"` providers report the configured command, resolved launcher binary, version output, ACP `initialize`, ACP `session/new`, model count, modes, and final status.
@@ -652,19 +692,20 @@ When an `additionalModels` entry has the same `id` as a discovered model, it upd
 
 Every entry under `agents.providers` accepts these fields:
 
-| Field              | Type                      | Required          | Description                                                        |
-| ------------------ | ------------------------- | ----------------- | ------------------------------------------------------------------ |
-| `extends`          | `string`                  | Yes (custom only) | Built-in provider ID to inherit from, or `"acp"`                   |
-| `label`            | `string`                  | Yes (custom only) | Display name in the UI                                             |
-| `description`      | `string`                  | No                | Short description shown in the UI                                  |
-| `command`          | `string[]`                | Yes (ACP only)    | Command to spawn the agent process                                 |
-| `env`              | `Record<string, string>`  | No                | Environment variables to set for the agent process                 |
-| `params`           | `Record<string, unknown>` | No                | Provider-specific options such as `supportsMcpServers: false`      |
-| `models`           | `ProviderProfileModel[]`  | No                | Static model list (overrides runtime discovery)                    |
-| `additionalModels` | `ProviderProfileModel[]`  | No                | Static model additions (merged with runtime discovery or `models`) |
-| `disallowedTools`  | `string[]`                | No                | Tool names to disable for this provider (e.g. `["WebSearch"]`)     |
-| `enabled`          | `boolean`                 | No                | Set to `false` to hide the provider (default: `true`)              |
-| `order`            | `number`                  | No                | Sort order in the provider list                                    |
+| Field              | Type                                                | Required          | Description                                                          |
+| ------------------ | --------------------------------------------------- | ----------------- | -------------------------------------------------------------------- |
+| `extends`          | `string`                                            | Yes (custom only) | Built-in provider ID to inherit from, or `"acp"`                     |
+| `label`            | `string`                                            | Yes (custom only) | Display name in the UI                                               |
+| `description`      | `string`                                            | No                | Short description shown in the UI                                    |
+| `command`          | `string[]`                                          | Yes (ACP only)    | Command to spawn the agent process                                   |
+| `env`              | `Record<string, string>`                            | No                | Environment variables to set for the agent process                   |
+| `params`           | `Record<string, unknown>`                           | No                | Provider-specific options such as `supportsMcpServers: false`        |
+| `permissionPolicy` | `"ask" \| "allow-once" \| "allow-always" \| "deny"` | No                | ACP-only. How Paseo answers ACP permission requests (default: `ask`) |
+| `models`           | `ProviderProfileModel[]`                            | No                | Static model list (overrides runtime discovery)                      |
+| `additionalModels` | `ProviderProfileModel[]`                            | No                | Static model additions (merged with runtime discovery or `models`)   |
+| `disallowedTools`  | `string[]`                                          | No                | Tool names to disable for this provider (e.g. `["WebSearch"]`)       |
+| `enabled`          | `boolean`                                           | No                | Set to `false` to hide the provider (default: `true`)                |
+| `order`            | `number`                                            | No                | Sort order in the provider list                                      |
 
 ### Model definition
 

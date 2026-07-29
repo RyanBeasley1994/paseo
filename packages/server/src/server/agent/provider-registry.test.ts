@@ -14,6 +14,7 @@ const mockState = vi.hoisted(() => {
   interface ConstructorEntry {
     runtimeSettings?: unknown;
     providerParams?: unknown;
+    permissionPolicy?: unknown;
     commandsRpcType?: unknown;
   }
 
@@ -26,6 +27,7 @@ const mockState = vi.hoisted(() => {
         command: string[];
         env?: Record<string, string>;
         providerParams?: unknown;
+        permissionPolicy?: unknown;
       }>,
       trae: [] as Array<{
         command: string[];
@@ -39,6 +41,7 @@ const mockState = vi.hoisted(() => {
         providerId?: string;
         label?: string;
         providerParams?: unknown;
+        permissionPolicy?: unknown;
       }>,
     },
     isCommandAvailable: vi.fn(async (_command: string) => false),
@@ -77,10 +80,11 @@ vi.mock("./providers/claude/agent.js", () => ({
     readonly provider = "claude";
     readonly runtimeSettings?: unknown;
 
-    constructor(options: { runtimeSettings?: unknown }) {
+    constructor(options: { runtimeSettings?: unknown; permissionPolicy?: unknown }) {
       this.runtimeSettings = options.runtimeSettings;
       mockState.constructorArgs.claude.push({
         runtimeSettings: options.runtimeSettings,
+        permissionPolicy: options.permissionPolicy,
       });
     }
 
@@ -281,6 +285,7 @@ vi.mock("./providers/generic-acp-agent.js", () => ({
       providerId?: string;
       label?: string;
       providerParams?: unknown;
+      permissionPolicy?: unknown;
     }) {
       const providerParams =
         options.providerParams &&
@@ -308,6 +313,7 @@ vi.mock("./providers/generic-acp-agent.js", () => ({
         providerId: options.providerId,
         label: options.label,
         providerParams: options.providerParams,
+        permissionPolicy: options.permissionPolicy,
       });
     }
 
@@ -349,6 +355,7 @@ vi.mock("./providers/cursor-acp-agent.js", () => ({
       command: string[];
       env?: Record<string, string>;
       providerParams?: unknown;
+      permissionPolicy?: unknown;
     }) {
       this.runtimeSettings = {
         command: {
@@ -361,6 +368,7 @@ vi.mock("./providers/cursor-acp-agent.js", () => ({
         command: options.command,
         env: options.env,
         providerParams: options.providerParams,
+        permissionPolicy: options.permissionPolicy,
       });
     }
 
@@ -676,6 +684,73 @@ test("ACP provider params can disable MCP support", () => {
       },
     },
   ]);
+});
+
+test("ACP providers default to no configured permission policy", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      "default-acp": {
+        extends: "acp",
+        label: "Default ACP",
+        command: ["default-acp", "acp"],
+      },
+    },
+  });
+
+  registry["default-acp"].createClient(logger);
+
+  expect(mockState.constructorArgs.genericAcp[0]?.permissionPolicy).toBeUndefined();
+});
+
+test("permissionPolicy reaches a generic ACP provider client", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      "auto-acp": {
+        extends: "acp",
+        label: "Auto ACP",
+        command: ["auto-acp", "acp"],
+        permissionPolicy: "allow-always",
+      },
+    },
+  });
+
+  registry["auto-acp"].createClient(logger);
+
+  expect(mockState.constructorArgs.genericAcp[0]?.permissionPolicy).toBe("allow-always");
+});
+
+test("permissionPolicy reaches the Cursor ACP client", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      cursor: {
+        extends: "acp",
+        label: "Cursor",
+        command: ["cursor-agent", "acp"],
+        permissionPolicy: "allow-always",
+      },
+    },
+  });
+
+  registry.cursor.createClient(logger);
+
+  expect(mockState.constructorArgs.cursor[0]?.permissionPolicy).toBe("allow-always");
+});
+
+test("non-ACP providers ignore permissionPolicy", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      claude: {
+        permissionPolicy: "allow-always",
+      },
+    },
+  });
+
+  const client = registry.claude.createClient(logger);
+
+  expect(client.provider).toBe("claude");
+  // permissionPolicy is ACP-only: the Claude factory never forwards it, so the
+  // non-ACP client is constructed exactly as before.
+  expect(mockState.constructorArgs.claude[0]?.permissionPolicy).toBeUndefined();
 });
 
 test("cursor provider extending acp uses CursorACPAgentClient", () => {

@@ -43,6 +43,19 @@ export const ProviderProfileModelSchema = z.object({
   thinkingOptions: z.array(ProviderProfileThinkingOptionSchema).optional(),
 });
 
+/**
+ * How Paseo answers ACP `session/request_permission` calls for a provider.
+ *
+ * - `ask` (default): create a Paseo permission request and wait for the user.
+ * - `allow-once`: auto-select a one-time approval option.
+ * - `allow-always`: auto-select a persistent/session-wide approval option,
+ *   falling back to a one-time approval option when the agent offers none.
+ * - `deny`: auto-reject without surfacing a request.
+ *
+ * Applies only to ACP permission requests. Non-ACP providers ignore it.
+ */
+export const ProviderPermissionPolicySchema = z.enum(["ask", "allow-once", "allow-always", "deny"]);
+
 export const ProviderOverrideSchema = z.object({
   extends: z.string().optional(),
   label: z.string().optional(),
@@ -50,6 +63,7 @@ export const ProviderOverrideSchema = z.object({
   command: z.array(z.string().min(1)).min(1).optional(),
   env: z.record(z.string(), z.string()).optional(),
   params: z.record(z.string(), z.unknown()).optional(),
+  permissionPolicy: ProviderPermissionPolicySchema.optional(),
   models: z.array(ProviderProfileModelSchema).optional(),
   additionalModels: z.array(ProviderProfileModelSchema).optional(),
   disallowedTools: z.array(z.string()).optional(),
@@ -128,6 +142,7 @@ export const AgentProviderRuntimeSettingsMapSchema = z
 export type ProviderCommand = z.infer<typeof ProviderCommandSchema>;
 export type ProviderRuntimeSettings = z.infer<typeof ProviderRuntimeSettingsSchema>;
 export type ProviderProfileModel = z.infer<typeof ProviderProfileModelSchema>;
+export type ProviderPermissionPolicy = z.infer<typeof ProviderPermissionPolicySchema>;
 export type ProviderOverride = z.infer<typeof ProviderOverrideSchema>;
 export type ProviderOverrides = z.infer<typeof ProviderOverridesSchema>;
 export type AgentProviderRuntimeSettingsMap = Partial<

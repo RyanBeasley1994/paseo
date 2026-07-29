@@ -10,6 +10,7 @@ import {
   DEFAULT_ACP_CAPABILITIES,
   type ACPExtensionCommandsParser,
 } from "./acp-agent.js";
+import type { ACPPermissionPolicy } from "./acp-permission-policy.js";
 import {
   buildBinaryDiagnosticRows,
   formatProviderDiagnostic,
@@ -49,6 +50,7 @@ interface GenericACPAgentClientOptions {
   clientCapabilityMeta?: ACPClientCapabilityMeta;
   configFeatureOptions?: ACPConfigFeatureOption[];
   extensionCommandsParser?: ACPExtensionCommandsParser;
+  permissionPolicy?: ACPPermissionPolicy;
 }
 
 export class GenericACPAgentClient extends ACPAgentClient {
@@ -73,6 +75,7 @@ export class GenericACPAgentClient extends ACPAgentClient {
       clientCapabilityMeta: options.clientCapabilityMeta,
       configFeatureOptions: options.configFeatureOptions,
       extensionCommandsParser: options.extensionCommandsParser,
+      permissionPolicy: options.permissionPolicy,
     });
 
     this.command = options.command;
