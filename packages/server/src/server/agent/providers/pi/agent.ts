@@ -678,6 +678,11 @@ function createPiPaseoExtensionFile(systemPrompt?: string): PiTempFile {
 	  const submittedUserMessages = [];
 
 	  function emitSubmittedUserEntries(ctx) {
+	    // Nothing pending: skip the getEntries() scan entirely. turn_end usually
+	    // arrives with the queue already drained by message_start.
+	    if (submittedUserMessages.length === 0) {
+	      return;
+	    }
 	    const entries = ctx.sessionManager.getEntries();
 	    for (let index = 0; index < submittedUserMessages.length; index += 1) {
 	      const message = submittedUserMessages[index];
@@ -723,9 +728,14 @@ function createPiPaseoExtensionFile(systemPrompt?: string): PiTempFile {
 	    }
 	  });
 
+	  // No entry capture here on purpose. emitEntryCapture serialises the full
+	  // user-message history, so doing it per turn costs O(conversation) every
+	  // turn and O(conversation^2) across a session. Both readers of the daemon's
+	  // mirror (streamHistory, revertConversation) await requestEntryCapture()
+	  // first, which forces a fresh full snapshot, so a per-turn broadcast only
+	  // maintains state that is always overwritten before it is read.
 	  pi.on("turn_end", async (_event, ctx) => {
 	    emitSubmittedUserEntries(ctx);
-	    emitEntryCapture(ctx, "turn_end");
 	  });
 
 	  pi.registerCommand("${PASEO_PI_CAPTURE_EXTENSION_COMMAND}", {
